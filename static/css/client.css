@@ -343,3 +343,72 @@ html, body {
         font-size: clamp(0.65rem, 2.8vw, 0.85rem);
     }
 }
+
+.board-name {
+    color: var(--text-muted);
+    font-size: clamp(0.9rem, 2.5vw, 2rem);
+    font-weight: 500;
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.tournament-board .board-name {
+    margin-inline: 5rem;
+}
+
+.board-switcher {
+    position: fixed;
+    z-index: 2;
+    inset: 0.75rem 0.75rem auto auto;
+    text-align: right;
+    font-size: 0.875rem;
+}
+
+.board-switcher summary {
+    display: inline-block;
+    padding: 0.45rem 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: 0.35rem;
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.board-switcher summary::after {
+    content: ' ▾';
+}
+
+.board-switcher-links {
+    display: grid;
+    width: min(16rem, calc(100vw - 1.5rem));
+    max-height: 55vh;
+    overflow-y: auto;
+    margin-top: 0.35rem;
+    padding: 0.3rem;
+    border: 1px solid var(--border);
+    border-radius: 0.35rem;
+    background: var(--bg-page);
+    box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.35);
+    text-align: left;
+}
+
+.board-switcher-links:empty {
+    display: none;
+}
+
+.board-switcher-links a {
+    display: block;
+    padding: 0.55rem 0.65rem;
+    border-radius: 0.25rem;
+    color: var(--text);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+.board-switcher-links a:hover,
+.board-switcher-links a[aria-current="page"] {
+    background: var(--accent-faint);
+}

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Турниры — THP Board</title>
+    <link rel="stylesheet" href="{{ url_for('theme_css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css', v=3) }}">
+</head>
+<body>
+<main class="admin tournament-catalog">
+    <header class="admin-header">
+        <h1>Турниры</h1>
+    </header>
+
+    <form method="post" class="tournament-create">
+        <div class="inline-row">
+            <div class="tournament-field">
+                <label for="tournament-name">Название турнира</label>
+                <input type="text" name="name" id="tournament-name" value="{{ name }}" maxlength="100" required>
+            </div>
+            <div class="tournament-field">
+                <label for="tournament-slug">Адрес борда</label>
+                <div class="tournament-address">
+                    <span aria-hidden="true">/tournament/</span>
+                    <input type="text" name="slug" id="tournament-slug" value="{{ slug }}" maxlength="30"
+                           pattern="[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*" placeholder="номер автоматически"
+                           autocapitalize="none" spellcheck="false">
+                </div>
+            </div>
+            <button type="submit" class="btn btn-primary">Создать турнир</button>
+        </div>
+        {% if error %}
+        <p class="tournament-message" role="alert">{{ error }}</p>
+        {% endif %}
+    </form>
+
+    <ul class="tournament-list">
+        {% for identifier, title in entries %}
+        <li>
+            <div class="tournament-name">{{ title }}</div>
+            <nav class="tournament-links" aria-label="{{ title }}">
+                <a href="{{ url_for('admin', tournament_id=identifier) }}" class="header-link">Настройки</a>
+                <a href="{{ url_for('client', tournament_id=identifier) }}" target="_blank" rel="noopener" class="header-link">Борд ↗</a>
+                <a href="{{ url_for('structure_page', tournament_id=identifier) }}" target="_blank" rel="noopener" class="header-link">Структура ↗</a>
+            </nav>
+        </li>
+        {% endfor %}
+    </ul>
+</main>
+</body>
+</html>

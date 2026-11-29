@@ -39,3 +39,4 @@ build/
 tournament.json
 tournament.json.corrupted-*
 .tournament-*.tmp
+/tournaments/

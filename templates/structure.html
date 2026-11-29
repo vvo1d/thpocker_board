@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#0a0a0a">
-    <title>Структура турнира</title>
-    <link rel="stylesheet" href="{{ url_for('theme_css') }}">
+    <title>{{ name }} — структура турнира</title>
+    <link rel="stylesheet" href="{{ url_for('theme_css', tournament_id=tournament_id) }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/structure.css') }}">
     <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
     <link href="https://rsms.me/inter/inter.css" rel="stylesheet">
@@ -13,7 +13,7 @@
 </head>
 <body>
     <div class="container">
-        <h1 id="structure-title">Структура турнира</h1>
+        <h1 id="structure-title" data-title="{{ name if tournament_id else 'Структура турнира' }}">{{ name if tournament_id else 'Структура турнира' }}</h1>
         <div class="table-container">
             <table id="structure-table">
                 <thead>
@@ -30,6 +30,7 @@
         </div>
     </div>
 
-    <script src="{{ url_for('static', filename='js/structure.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/structure.js', v=2) }}"
+            data-endpoint="{{ url_for('api_structure', tournament_id=tournament_id) }}"></script>
 </body>
 </html>

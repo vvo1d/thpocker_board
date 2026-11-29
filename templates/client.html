@@ -4,17 +4,27 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#0a0a0a">
-    <title>THP Board</title>
-    <link rel="stylesheet" href="{{ url_for('theme_css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/client.css') }}">
+    <title>{{ name }} — THP Board</title>
+    <link rel="stylesheet" href="{{ url_for('theme_css', tournament_id=tournament_id) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/client.css', v=3) }}">
     <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
 </head>
 <body>
+    <details class="board-switcher">
+        <summary>Турниры</summary>
+        <nav aria-label="Переключение турнира" class="board-switcher-links"></nav>
+    </details>
     <div id="tournament-finished">
+        {% if tournament_id %}
+        <h1 class="board-name">{{ name }}</h1>
+        {% endif %}
         <h3>До начала турнира</h3>
         <div id="countdown">--:--:--</div>
     </div>
     <div class="tournament-board">
+        {% if tournament_id %}
+        <h1 class="board-name">{{ name }}</h1>
+        {% endif %}
         <div class="main-display">
             <div id="level-text">Уровень <span id="level">-</span></div>
             <div id="timer" class="timer">00:00</div>
@@ -62,10 +72,45 @@
     </div>
     
     <script>
+        const switcher = document.querySelector('.board-switcher');
+        const switcherLinks = switcher.querySelector('nav');
+        const currentBoard = {{ url_for('client', tournament_id=tournament_id)|tojson }};
+
+        switcher.addEventListener('toggle', async () => {
+            if (!switcher.open) return;
+
+            try {
+                const response = await fetch({{ url_for('api_tournaments')|tojson }}, {cache: 'no-store'});
+                if (!response.ok) throw new Error(response.statusText);
+                const entries = await response.json();
+                const links = entries.map(({name, url}) => {
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.textContent = name;
+                    if (url === currentBoard) link.setAttribute('aria-current', 'page');
+                    return link;
+                });
+                switcherLinks.replaceChildren(...links);
+            } catch {
+                if (!switcherLinks.children.length) switcherLinks.textContent = 'Не удалось загрузить турниры';
+            }
+        });
+
+        document.addEventListener('click', event => {
+            if (!switcher.contains(event.target)) switcher.open = false;
+        });
+
+        switcher.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && switcher.open) {
+                switcher.open = false;
+                switcher.querySelector('summary').focus();
+            }
+        });
+
         let previousValues = {};
         let lastUpdateTime = Date.now();
         let lastRemaining = 0;
-        let isPaused = false;
+        let timerRunning = false;
         let isBreak = false;
         let countdownInterval = null;
         let lastAutoSwitchCount = null;
@@ -156,7 +201,7 @@
             const timer = document.getElementById('timer');
             let displayTime;
 
-            if (isPaused || lastRemaining <= 0) {
+            if (!timerRunning || lastRemaining <= 0) {
                 // Пауза или конец — показываем статично
                 displayTime = lastRemaining;
                 // ending — по серверному значению
@@ -176,14 +221,14 @@
         }
 
         function update() {
-            fetch('/api/state').then(res => res.json()).then(data => {
+            fetch({{ url_for('api_state', tournament_id=tournament_id)|tojson }}).then(res => res.json()).then(data => {
                 applyTheme(data.theme);
                 const finishedOverlay = document.getElementById('tournament-finished');
                 const board = document.querySelector('.tournament-board');
                 const now = new Date().getTime();
                 const nextStart = data.next_start_time ? new Date(data.next_start_time + 'Z').getTime() : 0;
 
-                if (data.finished && nextStart > now) {
+                if (data.waiting_for_start && nextStart > now) {
                     finishedOverlay.style.display = 'flex';
                     board.style.display = 'none';
                     startCountdown(data.next_start_time);
@@ -197,7 +242,7 @@
                 // Обновляем состояние таймера
                 lastUpdateTime = Date.now();
                 lastRemaining = data.remaining;
-                isPaused = data.paused;
+                timerRunning = data.running;
                 isBreak = data.is_break;
 
                 // ВСЕГДА устанавливаем таймер на значение с сервера (для паузы и синхронизации)
@@ -280,7 +325,7 @@
         }
 
         function updateStructure() {
-            fetch('/api/structure').then(res => res.json()).then(data => {
+            fetch({{ url_for('api_structure', tournament_id=tournament_id)|tojson }}).then(res => res.json()).then(data => {
                 updateUpcoming(data.current_index, data.levels);
             });
         }
@@ -296,4 +341,4 @@
         setInterval(updateTimer, 300);
     </script>
 </body>
-</html> 
+</html>

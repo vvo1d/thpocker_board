@@ -1,9 +1,11 @@
-from flask import Flask, render_template, request, jsonify, session, redirect, url_for
+from flask import Flask, abort, flash, jsonify, redirect, render_template, request, session, url_for
 import json
 import re
 import time
 import colorsys
-from functools import lru_cache
+from functools import lru_cache, wraps
+from itertools import count
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import threading
 import os
@@ -47,17 +49,22 @@ ADMIN_PASSWORD = 'admin123'
 # Часовой пояс (смещение в часах от UTC)
 TIMEZONE_OFFSET = 4  # UTC+4 для Саратова
 
-# Data file
-DATA_FILE = 'tournament.json'
+# Старый турнир остаётся доступен по прежним адресам.
+DATA_FILE = Path('tournament.json')
+TOURNAMENTS_DIR = Path('tournaments')
+TOURNAMENT_ID_RE = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
+LEGACY_ID_RE = re.compile(r'[0-9a-f]{32}')
+MAX_TOURNAMENT_ID_LENGTH = 30
+DATE_FIELDS = ('start_time', 'next_start_time')
+state_lock = threading.Lock()
 
 def utcnow():
     """Текущее время UTC без tzinfo — в таком виде даты хранятся в tournament.json"""
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
-# Tournament data
-tournament_data = {
+TOURNAMENT_DEFAULTS = {
+    'name': 'Основной турнир',
     'start_time': None,  # datetime ISO string
-    'levels': [],  # list of {'type': 'level' or 'break', 'duration': int minutes, 'small_blind': int, 'big_blind': int} for levels, blinds=0 for breaks
     'current_index': 0,
     'remaining_time': 0,  # seconds
     'paused': False,
@@ -119,7 +126,7 @@ def _lighten(rgb, amount):
 def _rgb_list(rgb):
     return ', '.join(str(max(0, min(255, round(c)))) for c in rgb)
 
-def current_theme():
+def current_theme(tournament_data):
     theme = tournament_data.get('theme') or {}
     accent = theme.get('accent', '')
     background = theme.get('background', '')
@@ -160,11 +167,11 @@ def theme_vars(accent, background):
         '--color-scheme': 'dark' if dark else 'light',
     }
 
-def current_theme_vars():
-    theme = current_theme()
+def current_theme_vars(tournament_data):
+    theme = current_theme(tournament_data)
     return theme_vars(theme['accent'], theme['background'])
 
-def recalculate_chips():
+def recalculate_chips(tournament_data):
     """Пересчитывает chips_in_play на основе max_players, ребаев и аддонов"""
     tournament_data['chips_in_play'] = (
         tournament_data['max_players'] * tournament_data['starting_stack']
@@ -172,121 +179,135 @@ def recalculate_chips():
         + tournament_data['double_rebuys_count'] * tournament_data['double_rebuy_stack']
         + tournament_data['addons_count'] * tournament_data['addon_chips']
     )
-    logging.info(f"Chips recalculated: {tournament_data['chips_in_play']}")
-    save_data()
 
-save_lock = threading.Lock()
 
-def save_data():
-    # Пишем во временный файл и атомарно подменяем им tournament.json:
-    # если процесс упадёт посреди записи, старый файл останется целым
+def new_tournament():
+    return {**TOURNAMENT_DEFAULTS, 'levels': []}
+
+
+def tournament_file(tournament_id):
+    if tournament_id is None:
+        return DATA_FILE
+    return legacy_files.get(tournament_id, TOURNAMENTS_DIR / f'{tournament_id}.json')
+
+
+def valid_tournament_id(tournament_id):
+    return (len(tournament_id) <= MAX_TOURNAMENT_ID_LENGTH
+            and TOURNAMENT_ID_RE.fullmatch(tournament_id) is not None)
+
+
+def tournament_id_taken(tournament_id):
+    return tournament_id in tournaments or tournament_file(tournament_id).exists()
+
+
+def next_tournament_id():
+    return next(identifier for identifier in map(str, count(1)) if not tournament_id_taken(identifier))
+
+
+def save_data(tournament_id, tournament_data):
+    """Сохраняет состояние атомарно. Вызывается под state_lock."""
+    path = tournament_file(tournament_id)
+    data = tournament_data.copy()
+    for field in DATE_FIELDS:
+        data[field] = data[field].isoformat(timespec='seconds') if data[field] else None
+
     tmp_path = None
     try:
-        data = tournament_data.copy()
-        if data['start_time']:
-            data['start_time'] = data['start_time'].strftime('%Y-%m-%dT%H:%M:%S')
-        else:
-            data['start_time'] = None
-        if data['next_start_time']:
-            data['next_start_time'] = data['next_start_time'].strftime('%Y-%m-%dT%H:%M:%S')
-        else:
-            data['next_start_time'] = None
-        with save_lock:
-            fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(DATA_FILE)),
-                                            prefix='.tournament-', suffix='.tmp')
-            with os.fdopen(fd, 'w') as f:
-                json.dump(data, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, DATA_FILE)
-            tmp_path = None
-        logging.debug(f"Data saved. Start time: {data['start_time']}")
-    except Exception as e:
-        logging.error(f"Error saving data: {e}", exc_info=True)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                         prefix='.tournament-', suffix='.tmp', delete=False) as f:
+            tmp_path = Path(f.name)
+            json.dump(data, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp_path.replace(path)
+        tmp_path = None
     finally:
-        if tmp_path and os.path.exists(tmp_path):
-            os.remove(tmp_path)
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink()
+    tournaments[tournament_id] = tournament_data
 
-def backup_corrupted_file():
-    """Копирует нечитаемый tournament.json рядом, чтобы следующее сохранение не стёрло его"""
-    backup = f"{DATA_FILE}.corrupted-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+
+def load_data(path):
     try:
-        shutil.copy2(DATA_FILE, backup)
-        logging.error(f"Data file is corrupted, copy saved to {backup}")
-    except Exception as e:
-        logging.error(f"Cannot back up corrupted data file: {e}", exc_info=True)
+        with path.open(encoding='utf-8') as f:
+            data = json.load(f)
+        for field in DATE_FIELDS:
+            try:
+                value = data.get(field)
+                data[field] = datetime.strptime(value, '%Y-%m-%dT%H:%M:%S') if value else None
+            except (ValueError, TypeError):
+                data[field] = None
+                logging.warning("Invalid %s in %s", field, path)
 
-def load_data():
-    try:
-        if os.path.exists(DATA_FILE):
-            with open(DATA_FILE, 'r') as f:
-                data = json.load(f)
-                if data.get('start_time'):
-                    try:
-                        data['start_time'] = datetime.strptime(data['start_time'], '%Y-%m-%dT%H:%M:%S')
-                    except ValueError:
-                        logging.error("Invalid datetime format in saved data")
-                        data['start_time'] = None
-                else:
-                    data['start_time'] = None
-                if 'next_start_time' in data and data['next_start_time']:
-                    try:
-                        data['next_start_time'] = datetime.strptime(data['next_start_time'], '%Y-%m-%dT%H:%M:%S')
-                    except ValueError:
-                        logging.error("Invalid next_start_time format")
-                        data['next_start_time'] = None
-                else:
-                    data['next_start_time'] = None
+        # Старые файлы могли не содержать этих настроек.
+        data.setdefault('rebuy_stack', 40000)
+        data.setdefault('double_rebuy_stack', data['rebuy_stack'] * 2)
+        data = {**new_tournament(), **data}
+        data['current_index'] = min(max(data['current_index'], 0), max(len(data['levels']) - 1, 0))
+        data['max_players'] = max(data['max_players'], data['players'])
+        recalculate_chips(data)
+        return data
+    except Exception:
+        logging.exception("Error loading %s", path)
+        backup = f"{path}.corrupted-{datetime.now():%Y%m%d-%H%M%S}"
+        try:
+            shutil.copy2(path, backup)
+        except OSError:
+            logging.exception("Cannot back up %s", path)
+        return None
 
-                if 'finished' not in data:
-                    data['finished'] = False
-                
-                # Установка значений по умолчанию для отсутствующих полей
-                defaults = {
-                    'levels': [],
-                    'current_index': 0,
-                    'players': 0,
-                    'chips_in_play': 0,
-                    'starting_stack': 10000,
-                    'addon_chips': 100000,
-                    'rebuys_count': 0,
-                    'double_rebuys_count': 0,
-                    'addons_count': 0,
-                    'rebuy_stack': 40000,
-                    'paused': False,
-                    'remaining_time': 0,
-                    'max_players': 0,
-                    'auto_switch_count': 0,
-                    'theme': None,
-                }
-                
-                for key, default_value in defaults.items():
-                    if key not in data:
-                        data[key] = default_value
-                if 'double_rebuy_stack' not in data:
-                    data['double_rebuy_stack'] = data['rebuy_stack'] * 2
-                # Индекс за пределами структуры ломал бы /api/state и таймер
-                data['current_index'] = min(max(data['current_index'], 0), max(len(data['levels']) - 1, 0))
-                
-                global tournament_data
-                tournament_data = data
 
-                if tournament_data['max_players'] < tournament_data['players']: # После загрузки данных добавляем количество максимальных игроков
-                    tournament_data['max_players'] = tournament_data['players']
+tournaments = {None: (load_data(DATA_FILE) if DATA_FILE.exists() else None) or new_tournament()}
+legacy_files = {}
+legacy_aliases = {}
+legacy_data = []
+for path in sorted(TOURNAMENTS_DIR.glob('*.json')):
+    if valid_tournament_id(path.stem) or LEGACY_ID_RE.fullmatch(path.stem):
+        data = load_data(path)
+        if data is not None:
+            if LEGACY_ID_RE.fullmatch(path.stem):
+                legacy_data.append((path, data))
+            else:
+                tournaments[path.stem] = data
 
-                # Пересчитываем фишки при загрузке
-                recalculate_chips()
-                
-                logging.info(f"Data loaded successfully. Start time: {data['start_time']}")
-    except Exception as e:
-        logging.error(f"Error loading data: {e}", exc_info=True)
-        if os.path.exists(DATA_FILE):
-            backup_corrupted_file()
+# Сначала занимаем уже сохранённые адреса, затем выдаём номера старым UUID.
+for path, data in legacy_data:
+    identifier = data.get('slug', '')
+    if isinstance(identifier, str) and valid_tournament_id(identifier) and not tournament_id_taken(identifier):
+        tournaments[identifier] = data
+        legacy_aliases[path.stem] = identifier
+        legacy_files[identifier] = path
 
-load_data()
+for path, data in legacy_data:
+    if path.stem not in legacy_aliases:
+        identifier = next_tournament_id()
+        data['slug'] = identifier
+        tournaments[identifier] = data
+        legacy_aliases[path.stem] = identifier
+        legacy_files[identifier] = path
+
+
+def tournament_entries():
+    """Возвращает список турниров под state_lock."""
+    entries = [(identifier, data['name']) for identifier, data in tournaments.items()]
+    entries[1:] = sorted(entries[1:], key=lambda entry: entry[1].casefold())
+    return entries
+
+
+def with_tournament(view):
+    """Держит состояние согласованным между запросами и потоком таймера."""
+    @wraps(view)
+    def scoped_view(tournament_id=None):
+        with state_lock:
+            tournament_id = legacy_aliases.get(tournament_id, tournament_id)
+            if tournament_id not in tournaments:
+                abort(404)
+            return view(tournament_id, tournaments[tournament_id])
+    return scoped_view
+
 
 # Server-side timer thread
-def finish_level():
+def finish_level(tournament_data):
     """Текущий уровень закончился: переходим к следующему или останавливаемся на последнем"""
     current_index = tournament_data['current_index']
     levels = tournament_data['levels']
@@ -317,31 +338,57 @@ def finish_level():
         tournament_data['paused'] = True
         logging.info("Paused for level type change")
 
+def waiting_for_start(tournament_data):
+    return bool(tournament_data['next_start_time'] and (
+        tournament_data['finished'] or not tournament_data['start_time']))
+
+
+def timer_running(tournament_data, now):
+    start_time = tournament_data['start_time']
+    return bool(start_time and start_time <= now
+                and not tournament_data['paused'] and not tournament_data['finished'])
+
+
+def restart_if_due(tournament_id, tournament_data, now):
+    if not waiting_for_start(tournament_data) or tournament_data['next_start_time'] > now:
+        return tournament_data
+
+    data = tournament_data.copy()
+    data['finished'] = False
+    data['next_start_time'] = None
+    if data['levels']:
+        data['start_time'] = now
+        data['current_index'] = 0
+        data['remaining_time'] = data['levels'][0]['duration'] * 60
+        data['paused'] = True
+    save_data(tournament_id, data)
+    return data
+
+
+def tick_tournaments(now):
+    with state_lock:
+        for tournament_id, tournament_data in tournaments.items():
+            try:
+                data = restart_if_due(tournament_id, tournament_data, now)
+                if timer_running(data, now):
+                    data = data.copy()
+                    data['remaining_time'] -= 1
+                    if data['remaining_time'] <= 0:
+                        finish_level(data)
+                    save_data(tournament_id, data)
+            except Exception:
+                logging.exception("Error ticking tournament %s", tournament_id or DATA_FILE)
+
+
 def timer_thread():
     logging.info("Timer thread started")
-    # monotonic не зависит от перевода системных часов (NTP, ручная правка):
-    # с time.time() скачок часов назад замораживал таймер на это время
-    last_tick = time.monotonic()
+    # monotonic не зависит от перевода системных часов.
+    next_tick = time.monotonic()
     while True:
-        try:
-            # start_time хранится в UTC, поэтому и сравниваем с UTC,
-            # а не с локальным временем сервера
-            if not tournament_data['paused'] and tournament_data['start_time'] \
-                    and tournament_data['start_time'] <= utcnow():
-                if tournament_data['remaining_time'] > 0:
-                    tournament_data['remaining_time'] -= 1
-                # <= 0, а не только переход 1 → 0: время могли выставить в 0:00 из админки
-                if tournament_data['remaining_time'] <= 0:
-                    finish_level()
-                save_data()
-        except Exception as e:
-            logging.error(f"Error in timer thread: {e}", exc_info=True)
+        tick_tournaments(utcnow())
+        next_tick += 1
+        time.sleep(max(0, next_tick - time.monotonic()))
 
-        # Вычисляем точное время для следующего тика
-        target_time = last_tick + 1.0
-        sleep_time = max(0, target_time - time.monotonic())
-        time.sleep(sleep_time)
-        last_tick = target_time
 
 def is_reloader_parent():
     """python app.py с debug=True: Werkzeug-reloader запускает модуль дважды —
@@ -353,30 +400,36 @@ def is_reloader_parent():
 if not is_reloader_parent():
     threading.Thread(target=timer_thread, daemon=True).start()
 
-# Client page
 @app.route('/')
-def client():
-    return render_template('client.html')
+@app.route('/tournament/<tournament_id>')
+@with_tournament
+def client(tournament_id, tournament_data):
+    return render_template('client.html', tournament_id=tournament_id, name=tournament_data['name'])
 
-# API for state
+
+@app.route('/tournaments/<tournament_id>')
+@with_tournament
+def legacy_client(tournament_id, tournament_data):
+    return redirect(url_for('client', tournament_id=tournament_id))
+
+
+@app.route('/api/tournaments')
+def api_tournaments():
+    with state_lock:
+        entries = tournament_entries()
+    return jsonify([
+        {'name': name, 'url': url_for('client', tournament_id=identifier)}
+        for identifier, name in entries
+    ])
+
+
 @app.route('/api/state')
-def api_state():
-    if tournament_data['finished'] and tournament_data['next_start_time'] and tournament_data['next_start_time'] < utcnow():
-        tournament_data['finished'] = False
-        tournament_data['next_start_time'] = None
-        
-        # === ЗАПУСК НОВОГО ТУРНИРА ===
-        if tournament_data['levels']:
-            tournament_data['start_time'] = utcnow()
-            tournament_data['current_index'] = 0
-            level = tournament_data['levels'][0]
-            tournament_data['remaining_time'] = level['duration'] * 60
-            tournament_data['paused'] = True
-            logging.info("Tournament auto-started after finish.")
-        else:
-            logging.warning("Cannot start tournament: no levels defined.")
-        
-        save_data()
+@app.route('/tournaments/<tournament_id>/api/state')
+@app.route('/tournament/<tournament_id>/api/state')
+@with_tournament
+def api_state(tournament_id, tournament_data):
+    now = utcnow()
+    tournament_data = restart_if_due(tournament_id, tournament_data, now)
 
     if tournament_data['levels']:
         current = tournament_data['levels'][tournament_data['current_index']]
@@ -429,6 +482,7 @@ def api_state():
         'avg_stack': avg_stack,
         'avg_stack_bb': avg_stack_bb,
         'paused': tournament_data['paused'],
+        'running': timer_running(tournament_data, now),
         'next_level': next_level,
         'next_blinds': next_blinds,
         'rebuys_count': tournament_data['rebuys_count'],
@@ -439,9 +493,10 @@ def api_state():
         'double_rebuy_stack': tournament_data['double_rebuy_stack'],
         'addon_chips': tournament_data['addon_chips'],
         'finished': tournament_data['finished'],
+        'waiting_for_start': waiting_for_start(tournament_data),
         'next_start_time': tournament_data['next_start_time'].strftime('%Y-%m-%dT%H:%M:%S') if tournament_data['next_start_time'] else None,
         'auto_switch_count': tournament_data['auto_switch_count'],
-        'theme': current_theme_vars(),
+        'theme': current_theme_vars(tournament_data),
     }
 
     # Если запрос от XHR (AJAX), отправляем полные данные
@@ -452,24 +507,86 @@ def api_state():
     return jsonify({k: v for k, v in response_data.items() if k not in 
         ['rebuys_count', 'double_rebuys_count', 'addons_count', 'starting_stack', 'rebuy_stack', 'double_rebuy_stack', 'addon_chips']})
 
-# Admin login
 @app.route('/admin/login', methods=['GET', 'POST'])
-def admin_login():
+@app.route('/tournaments/<tournament_id>/admin/login', methods=['GET', 'POST'])
+@app.route('/tournament/<tournament_id>/admin/login', methods=['GET', 'POST'])
+@with_tournament
+def admin_login(tournament_id, tournament_data):
+    catalog = tournament_id is None and request.args.get('catalog') == '1'
     if request.method == 'POST':
-        if request.form['password'] == ADMIN_PASSWORD:
+        if request.form.get('password') == ADMIN_PASSWORD:
             session['admin'] = True
-            return redirect(url_for('admin'))
-        return redirect(url_for('admin_login', error='1'))
-    return render_template('login.html')
+            if catalog:
+                return redirect(url_for('tournament_list'))
+            return redirect(url_for('admin', tournament_id=tournament_id))
+        return redirect(url_for('admin_login', tournament_id=tournament_id, error='1',
+                                catalog='1' if catalog else None))
+    return render_template('login.html', tournament_id=tournament_id)
 
-# Admin panel
-@app.route('/admin', methods=['GET', 'POST'])
-def admin():
+
+@app.route('/admin/tournaments', methods=['GET', 'POST'])
+def tournament_list():
     if not session.get('admin'):
-        return redirect(url_for('admin_login'))
+        return redirect(url_for('admin_login', catalog='1'))
+
+    name = ''
+    slug = ''
+    error = None
+    status = 200
+    if request.method == 'POST':
+        with state_lock:
+            name = request.form.get('name', '').strip()
+            slug = request.form.get('slug', '').strip().lower()
+            if not 1 <= len(name) <= 100:
+                error = 'Введите название длиной от 1 до 100 символов.'
+                status = 400
+            elif slug and not valid_tournament_id(slug):
+                error = 'Для адреса используйте до 30 латинских букв, цифр и дефисов между словами.'
+                status = 400
+            elif slug and tournament_id_taken(slug):
+                error = 'Этот адрес уже занят. Укажите другой.'
+                status = 409
+            else:
+                tournament_id = slug or next_tournament_id()
+                data = new_tournament()
+                data['name'] = name
+                try:
+                    TOURNAMENTS_DIR.mkdir(exist_ok=True)
+                    save_data(tournament_id, data)
+                except OSError:
+                    logging.exception("Cannot create tournament %s", tournament_id)
+                    error = 'Не удалось сохранить турнир. Попробуйте ещё раз.'
+                    status = 500
+                else:
+                    return redirect(url_for('admin', tournament_id=tournament_id), code=303)
+
+    with state_lock:
+        entries = tournament_entries()
+    return render_template('tournaments.html', entries=entries, name=name[:100],
+                           slug=slug[:MAX_TOURNAMENT_ID_LENGTH], error=error), status
+
+
+@app.route('/admin', methods=['GET', 'POST'])
+@app.route('/tournaments/<tournament_id>/admin', methods=['GET', 'POST'])
+@app.route('/tournament/<tournament_id>/admin', methods=['GET', 'POST'])
+@with_tournament
+def admin(tournament_id, tournament_data):
+    if not session.get('admin'):
+        return redirect(url_for('admin_login', tournament_id=tournament_id))
 
     if request.method == 'POST':
+        tournament_data = tournament_data.copy()
         action = request.form.get('action')
+        if action == 'start_tournament':
+            if not tournament_data['levels']:
+                flash('Сначала добавьте уровни турнира.')
+            elif not tournament_data['start_time']:
+                tournament_data['start_time'] = utcnow()
+                tournament_data['next_start_time'] = None
+                tournament_data['paused'] = False
+                tournament_data['finished'] = False
+                save_data(tournament_id, tournament_data)
+            return redirect(url_for('admin', tournament_id=tournament_id), code=303)
         if action == 'set_start_time':
             # Преобразуем локальное время в UTC, учитывая смещение часового пояса
             start_time = datetime.fromisoformat(request.form['start_time'])
@@ -479,9 +596,9 @@ def admin():
         elif action == 'pause':
             tournament_data['paused'] = not tournament_data['paused']
         elif action == 'set_remaining_time':
-            minutes = request.form.get('minutes', type=int)
-            seconds = request.form.get('seconds', type=int)
-            if minutes is not None and seconds is not None:
+            minutes = request.form.get('minutes', 0, type=int)
+            seconds = request.form.get('seconds', 0, type=int)
+            if minutes >= 0 and 0 <= seconds < 60:
                 tournament_data['remaining_time'] = minutes * 60 + seconds
         elif action == 'next_level':
             if tournament_data['current_index'] < len(tournament_data['levels']) - 1:
@@ -498,76 +615,76 @@ def admin():
                 tournament_data['players'] = new_players
                 if new_players > old_max:
                     tournament_data['max_players'] = new_players
-                    recalculate_chips()
+                    recalculate_chips(tournament_data)
         elif action == 'add_player':
             tournament_data['players'] += 1
             if tournament_data['players'] > tournament_data['max_players']:
                 tournament_data['max_players'] = tournament_data['players']
-            recalculate_chips()
+            recalculate_chips(tournament_data)
         elif action == 'remove_player':
             if tournament_data['players'] > 0:
                 tournament_data['players'] -= 1
         elif action == 'add_rebuy':
             tournament_data['rebuys_count'] += 1
-            recalculate_chips()
+            recalculate_chips(tournament_data)
         elif action == 'remove_rebuy':
             if tournament_data['rebuys_count'] > 0:
                 tournament_data['rebuys_count'] -= 1
-            recalculate_chips()
+            recalculate_chips(tournament_data)
         elif action == 'set_rebuys':
             new_rebuys = request.form.get('rebuys', type=int)
             if new_rebuys is not None and new_rebuys >= 0:
                 tournament_data['rebuys_count'] = new_rebuys
-            recalculate_chips()
+            recalculate_chips(tournament_data)
         elif action == 'add_double_rebuy':
             tournament_data['double_rebuys_count'] += 1
-            recalculate_chips()
+            recalculate_chips(tournament_data)
         elif action == 'remove_double_rebuy':
             if tournament_data['double_rebuys_count'] > 0:
                 tournament_data['double_rebuys_count'] -= 1
-            recalculate_chips()
+            recalculate_chips(tournament_data)
         elif action == 'set_double_rebuys':
             new_double_rebuys = request.form.get('double_rebuys', type=int)
             if new_double_rebuys is not None and new_double_rebuys >= 0:
                 tournament_data['double_rebuys_count'] = new_double_rebuys
-            recalculate_chips()
+            recalculate_chips(tournament_data)
         elif action == 'add_addon':
             tournament_data['addons_count'] += 1
-            recalculate_chips()
+            recalculate_chips(tournament_data)
         elif action == 'remove_addon':
             if tournament_data['addons_count'] > 0:
                 tournament_data['addons_count'] -= 1
-            recalculate_chips()
+            recalculate_chips(tournament_data)
         elif action == 'set_addons':
             new_addons = request.form.get('addons', type=int)
             if new_addons is not None and new_addons >= 0:
                 tournament_data['addons_count'] = new_addons
-            recalculate_chips()
+            recalculate_chips(tournament_data)
         elif action == 'set_starting_stack':
             new_stack = request.form.get('starting_stack', type=int)
             if new_stack is not None and new_stack >= 0:
                 tournament_data['starting_stack'] = new_stack
-                recalculate_chips()
+                recalculate_chips(tournament_data)
         elif action == 'set_rebuy_stack':
             new_stack = request.form.get('rebuy_stack', type=int)
             if new_stack is not None and new_stack >= 0:
                 tournament_data['rebuy_stack'] = new_stack
-                recalculate_chips()
+                recalculate_chips(tournament_data)
         elif action == 'set_double_rebuy_stack':
             new_stack = request.form.get('double_rebuy_stack', type=int)
             if new_stack is not None and new_stack >= 0:
                 tournament_data['double_rebuy_stack'] = new_stack
-                recalculate_chips()
+                recalculate_chips(tournament_data)
         elif action == 'set_addon_chips':
             new_chips = request.form.get('addon_chips', type=int)
             if new_chips is not None and new_chips >= 0:
                 tournament_data['addon_chips'] = new_chips
-                recalculate_chips()
+                recalculate_chips(tournament_data)
         elif action == 'set_max_players':
             new_max = request.form.get('max_players', type=int)
             if new_max is not None and new_max >= 0:
                 tournament_data['max_players'] = new_max
-                recalculate_chips()
+                recalculate_chips(tournament_data)
         elif action == 'set_theme':
             preset = THEME_PRESETS.get(request.form.get('preset', ''))
             accent = preset['accent'] if preset else request.form.get('accent', '')
@@ -575,10 +692,8 @@ def admin():
             if HEX_COLOR_RE.match(accent) and HEX_COLOR_RE.match(background):
                 tournament_data['theme'] = {'accent': accent.lower(), 'background': background.lower()}
                 logging.info(f"Theme set: {tournament_data['theme']}")
-                save_data()
         elif action == 'reset_theme':
             tournament_data['theme'] = None
-            save_data()
         elif action == 'update_levels':
             levels = []
             i = 0
@@ -595,8 +710,7 @@ def admin():
             tournament_data['levels'] = levels
             if tournament_data['current_index'] >= len(levels):
                 tournament_data['current_index'] = max(0, len(levels) - 1)
-            if levels:
-                tournament_data['remaining_time'] = levels[tournament_data['current_index']]['duration'] * 60
+            tournament_data['remaining_time'] = levels[tournament_data['current_index']]['duration'] * 60 if levels else 0
         elif action == 'add_row':
             # Handled in JS
             pass
@@ -604,7 +718,6 @@ def admin():
             if not tournament_data['finished']:
                 if tournament_data['next_start_time'] and tournament_data['next_start_time'] > utcnow():
                     tournament_data['finished'] = True
-                    save_data()
                     logging.info("Tournament finished successfully.")
                 else:
                     logging.warning("Cannot finish: next_start_time is in the past or not set.")
@@ -618,7 +731,8 @@ def admin():
                     logging.info(f"Next start time set to {utc_dt} UTC")
                 except ValueError:
                     logging.error("Invalid next_start_time format")
-            save_data()
+
+        save_data(tournament_id, tournament_data)
 
     # Копируем данные для шаблона
     template_data = tournament_data.copy()
@@ -627,17 +741,24 @@ def admin():
         template_data['start_time'] = template_data['start_time'] + timedelta(hours=TIMEZONE_OFFSET)
     if template_data['next_start_time']:
         template_data['next_start_time'] = template_data['next_start_time'] + timedelta(hours=TIMEZONE_OFFSET)
-    return render_template('admin.html', data=template_data, theme=current_theme(),
-                           theme_presets=THEME_PRESETS)
+    return render_template('admin.html', data=template_data, theme=current_theme(tournament_data),
+                           theme_presets=THEME_PRESETS, tournament_id=tournament_id,
+                           entries=tournament_entries())
 
 @app.route('/api/export_levels')
-def export_levels():
+@app.route('/tournaments/<tournament_id>/api/export_levels')
+@app.route('/tournament/<tournament_id>/api/export_levels')
+@with_tournament
+def export_levels(tournament_id, tournament_data):
     if not session.get('admin'):
         return jsonify({'error': 'Unauthorized'}), 403
     return jsonify(tournament_data['levels'])
 
 @app.route('/api/import_levels', methods=['POST'])
-def import_levels():
+@app.route('/tournaments/<tournament_id>/api/import_levels', methods=['POST'])
+@app.route('/tournament/<tournament_id>/api/import_levels', methods=['POST'])
+@with_tournament
+def import_levels(tournament_id, tournament_data):
     if not session.get('admin'):
         return jsonify({'error': 'Unauthorized'}), 403
 
@@ -654,9 +775,10 @@ def import_levels():
             if 'duration' not in lvl or not isinstance(lvl['duration'], int) or lvl['duration'] <= 0:
                 return jsonify({'error': f'Invalid duration in level {i}'}), 400
             if lvl['type'] == 'level':
-                if 'small_blind' not in lvl or 'big_blind' not in lvl:
-                    return jsonify({'error': f'Missing blinds in level {i}'}), 400
+                if any(type(lvl.get(key)) is not int or lvl[key] < 0 for key in ('small_blind', 'big_blind')):
+                    return jsonify({'error': f'Invalid blinds in level {i}'}), 400
 
+        tournament_data = tournament_data.copy()
         tournament_data['levels'] = levels
         tournament_data['current_index'] = 0
         if levels:
@@ -664,7 +786,7 @@ def import_levels():
         else:
             tournament_data['remaining_time'] = 0
 
-        save_data()
+        save_data(tournament_id, tournament_data)
         logging.info(f"Levels imported: {len(levels)} levels")
 
         return jsonify({
@@ -677,14 +799,20 @@ def import_levels():
         return jsonify({'error': str(e)}), 500
 
 @app.route('/theme.css')
-def theme_css():
+@app.route('/tournaments/<tournament_id>/theme.css')
+@app.route('/tournament/<tournament_id>/theme.css')
+@with_tournament
+def theme_css(tournament_id, tournament_data):
     """Текущая палитра как CSS-переменные — подключается во всех шаблонах до основных стилей"""
-    body = ':root {\n' + ''.join(f'    {k}: {v};\n' for k, v in current_theme_vars().items()) + \
+    body = ':root {\n' + ''.join(f'    {k}: {v};\n' for k, v in current_theme_vars(tournament_data).items()) + \
            '    color-scheme: var(--color-scheme);\n}\n'
     return app.response_class(body, mimetype='text/css', headers={'Cache-Control': 'no-store'})
 
 @app.route('/api/structure')
-def api_structure():
+@app.route('/tournaments/<tournament_id>/api/structure')
+@app.route('/tournament/<tournament_id>/api/structure')
+@with_tournament
+def api_structure(tournament_id, tournament_data):
     current_idx = tournament_data['current_index']
     is_break = (current_idx < len(tournament_data['levels']) and 
                 tournament_data['levels'][current_idx].get('type') == 'break')
@@ -694,14 +822,17 @@ def api_structure():
         'current_index': current_idx,
         'is_break': is_break,
         'remaining': tournament_data['remaining_time'],
-        'theme': current_theme_vars(),
+        'theme': current_theme_vars(tournament_data),
         'updated_at': datetime.now().isoformat()
     })
 
 @app.route('/structure')
-def structure_page():
+@app.route('/tournaments/<tournament_id>/structure')
+@app.route('/tournament/<tournament_id>/structure')
+@with_tournament
+def structure_page(tournament_id, tournament_data):
     """Публичная страница: структура турнира"""
-    return render_template('structure.html')
+    return render_template('structure.html', tournament_id=tournament_id, name=tournament_data['name'])
 
 if __name__ == '__main__':
     app.run(debug=True)

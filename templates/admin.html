@@ -4,17 +4,33 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta name="theme-color" content="#0a0a0a">
-    <title>Админка</title>
-    <link rel="stylesheet" href="{{ url_for('theme_css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}">
+    <title>{{ data.name }} — администрирование</title>
+    <link rel="stylesheet" href="{{ url_for('theme_css', tournament_id=tournament_id) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css', v=4) }}">
     <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
 </head>
 <body>
 <div class="admin">
     <header class="admin-header">
-        <h1>Админка</h1>
-        <a href="/" target="_blank" class="header-link">Борд ↗</a>
+        {% if entries|length > 1 %}
+        <select id="admin-tournament" class="admin-tournament" aria-label="Переключить турнир" autocomplete="off">
+            {% for identifier, title in entries %}
+            <option value="{{ url_for('admin', tournament_id=identifier) }}"{% if identifier == tournament_id %} selected{% endif %}>{{ title }}</option>
+            {% endfor %}
+        </select>
+        {% else %}
+        <h1>{{ data.name }}</h1>
+        {% endif %}
+        <nav class="tournament-links" aria-label="Навигация по турниру">
+            <a href="{{ url_for('tournament_list') }}" class="header-link">Все турниры</a>
+            <a href="{{ url_for('client', tournament_id=tournament_id) }}" target="_blank" rel="noopener" class="header-link">Борд ↗</a>
+            <a href="{{ url_for('structure_page', tournament_id=tournament_id) }}" target="_blank" rel="noopener" class="header-link">Структура ↗</a>
+        </nav>
     </header>
+
+    {% for message in get_flashed_messages() %}
+    <p class="tournament-message" role="alert">{{ message }}</p>
+    {% endfor %}
 
     <!-- Мини-борд -->
     <section class="mini-board">
@@ -180,6 +196,12 @@
 
     <h2>Время</h2>
     <div class="settings-section time-settings">
+        {% if not data.start_time %}
+        <form method="post" class="setting-item">
+            <input type="hidden" name="action" value="start_tournament">
+            <button type="submit" class="btn btn-primary">Запустить сейчас</button>
+        </form>
+        {% endif %}
         <!-- Форма корректировки времени -->
         <div class="setting-item">
             <form method="post" class="ajax-form timer-adjust-form" onsubmit="return confirmTimeAdjust()">
@@ -200,7 +222,7 @@
         <div class="setting-item">
             <form method="post" class="ajax-form start-time-form">
                 <input type="hidden" name="action" value="set_next_start">
-                <label for="next_start_time">Время начала турнира</label>
+                <label for="next_start_time">{{ "Время следующего запуска" if data.start_time else "Время начала турнира" }}</label>
                 <div class="inline-row">
                     <input type="datetime-local" id="next_start_time" name="next_start_time" value="{{ data.next_start_time.strftime('%Y-%m-%dT%H:%M') if data.next_start_time else '' }}">
                     <button type="submit" class="btn btn-primary" onclick="return confirmStartTime()">Установить</button>
@@ -319,6 +341,14 @@
 </div>
 
     <script>
+        const tournamentSelect = document.getElementById('admin-tournament');
+        if (tournamentSelect) {
+            tournamentSelect.addEventListener('change', () => location.assign(tournamentSelect.value));
+            window.addEventListener('pageshow', () => {
+                tournamentSelect.value = {{ url_for('admin', tournament_id=tournament_id)|tojson }};
+            });
+        }
+
         // Сохраняем позицию прокрутки перед отправкой формы
         let lastScrollPosition = 0;
 
@@ -350,7 +380,7 @@
                 await new Promise(resolve => setTimeout(resolve, 100));
                 
                 // Запрашиваем обновлённое состояние
-                const stateResponse = await fetch('/api/state', {
+                const stateResponse = await fetch({{ url_for('api_state', tournament_id=tournament_id)|tojson }}, {
                     headers: {
                         'X-Requested-With': 'XMLHttpRequest'
                     }
@@ -376,7 +406,9 @@
         // Получение актуального состояния
         async function updateState() {
             try {
-                const response = await fetch('/api/state');
+                const response = await fetch({{ url_for('api_state', tournament_id=tournament_id)|tojson }}, {
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' }
+                });
                 const state = await response.json();
                 updateDisplayedValues(state);
             } catch (error) {
@@ -604,7 +636,7 @@
         }
 
         function confirmStartTime() {
-            const startTime = document.getElementById('start_time').value;
+            const startTime = document.getElementById('next_start_time').value;
             if (!startTime) {
                 alert('Пожалуйста, выберите время начала турнира');
                 return false;
@@ -631,7 +663,7 @@
 
         document.getElementById('export_levels_btn').addEventListener('click', async () => {
             try {
-                const res = await fetch('/api/export_levels');
+                const res = await fetch({{ url_for('export_levels', tournament_id=tournament_id)|tojson }});
                 if (!res.ok) throw new Error('Ошибка сервера');
                 const levels = await res.json();
 
@@ -668,7 +700,7 @@
                 const levels = JSON.parse(text);
                 if (!Array.isArray(levels)) throw new Error('Неверный формат');
 
-                const res = await fetch('/api/import_levels', {
+                const res = await fetch({{ url_for('import_levels', tournament_id=tournament_id)|tojson }}, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(levels)

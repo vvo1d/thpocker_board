@@ -1,3 +1,4 @@
+const structureEndpoint = document.currentScript.dataset.endpoint;
 let lastLevelsHash = '';
 let lastCurrentIndex = -1;
 let lastIsBreak = null;
@@ -12,22 +13,21 @@ function renderLevels(data) {
     const titleEl = document.getElementById('structure-title');
 
     tbody.innerHTML = '';
+    currentActiveRow = null;
+
+    if (titleEl) {
+        titleEl.textContent = data.is_break ? 'ПЕРЕРЫВ' : titleEl.dataset.title;
+        titleEl.style.color = data.is_break ? 'var(--accent-soft)' : 'var(--text)';
+    }
 
     if (!data.levels || data.levels.length === 0) {
         tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:2rem;opacity:0.4;">Структура не задана</td></tr>`;
-        lastUpdateEl.textContent = now.toLocaleTimeString('ru-RU');
         return;
     }
 
     let levelCounter = 0;
     const currentIdx = data.current_index;
-    const isBreak = data.is_break;
     const remainingSeconds = data.remaining || 0;
-
-    if (titleEl) {
-        titleEl.textContent = isBreak ? 'ПЕРЕРЫВ' : 'Структура турнира';
-        titleEl.style.color = isBreak ? 'var(--accent-soft)' : 'var(--text)';
-    }
 
     data.levels.forEach((lvl, idx) => {
         const row = document.createElement('tr');
@@ -67,7 +67,7 @@ function renderLevels(data) {
 
 async function updateStructure(force = false) {
     try {
-        const res = await fetch('/api/structure');
+        const res = await fetch(structureEndpoint);
         if (!res.ok) return;
         const data = await res.json();
         if (window.applyTheme) applyTheme(data.theme);
