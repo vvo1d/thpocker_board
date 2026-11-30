@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#0a0a0a">
     <title>{{ data.name }} — администрирование</title>
     <link rel="stylesheet" href="{{ url_for('theme_css', tournament_id=tournament_id) }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css', v=4) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css', v=8) }}">
     <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
 </head>
 <body>
@@ -231,41 +231,76 @@
         </div>
     </div>
 
-    <h2>Структура уровней</h2>
+    {% macro level_row(index, duration, small, big, is_break=false) %}
+    <tr class="level-row">
+        <td>
+            <button type="button" class="level-position" data-level-action="position" title="Выбрать позицию">
+                <span class="row-number">{{ index + 1 }}</span>
+            </button>
+        </td>
+        <td>
+            <input type="number" inputmode="numeric" name="duration_{{ index }}" value="{{ duration }}" aria-label="Длительность в минутах" required>
+        </td>
+        <td>
+            <input type="number" inputmode="numeric" name="small_{{ index }}" value="{{ small }}" aria-label="Малый блайнд" {{ 'disabled' if is_break else '' }}>
+        </td>
+        <td>
+            <input type="number" inputmode="numeric" name="big_{{ index }}" value="{{ big }}" aria-label="Большой блайнд" {{ 'disabled' if is_break else '' }}>
+        </td>
+        <td>
+            <input type="checkbox" name="is_break_{{ index }}" aria-label="Перерыв" {{ 'checked' if is_break else '' }}>
+        </td>
+        <td>
+            <div class="row-actions">
+                <span class="drag-handle" aria-hidden="true" title="Перетащить строку">⇕</span>
+                <button type="button" class="delete-btn" data-level-action="delete" aria-label="Удалить строку" title="Удалить строку">✕</button>
+            </div>
+        </td>
+    </tr>
+    {% endmacro %}
+
+    <h2 id="levels-heading">Структура уровней</h2>
     <form method="post" id="levels_form" class="levels-form">
         <input type="hidden" name="action" value="update_levels">
+        <p class="level-order-hint" id="level-order-hint">Перетащите строку за ручку ⇕ или нажмите её номер, чтобы выбрать позицию.</p>
+        <p class="visually-hidden" id="level-order-status" role="status"></p>
         <div class="table-wrap">
-        <table id="levels_table">
-            <tr>
-                <th>№</th>
-                <th>Мин</th>
-                <th>SB</th>
-                <th>BB</th>
-                <th>Перерыв</th>
-                <th></th>
-            </tr>
+        <table id="levels_table" aria-labelledby="levels-heading" aria-describedby="level-order-hint">
+            <thead>
+                <tr>
+                    <th scope="col">№</th>
+                    <th scope="col">Мин</th>
+                    <th scope="col">SB</th>
+                    <th scope="col">BB</th>
+                    <th scope="col">Перерыв</th>
+                    <th scope="col"><span class="visually-hidden">Действия</span></th>
+                </tr>
+            </thead>
+            <tbody id="level-rows">
             {% for level in data.levels %}
-            <tr draggable="true" class="level-row">
-                <td class="row-number">{{ loop.index }}</td>
-                <td><input type="number" inputmode="numeric" name="duration_{{ loop.index0 }}" value="{{ level.duration }}" required></td>
-                <td><input type="number" inputmode="numeric" name="small_{{ loop.index0 }}" value="{{ level.small_blind if level.type == 'level' else '' }}" {{ 'disabled' if level.type == 'break' else '' }}></td>
-                <td><input type="number" inputmode="numeric" name="big_{{ loop.index0 }}" value="{{ level.big_blind if level.type == 'level' else '' }}" {{ 'disabled' if level.type == 'break' else '' }}></td>
-                <td><input type="checkbox" name="is_break_{{ loop.index0 }}" {{ 'checked' if level.type == 'break' else '' }} onclick="toggleBreak(this, {{ loop.index0 }})"></td>
-                <td>
-                    <div class="row-actions">
-                        <span class="drag-handle" title="Перетащить">⇕</span>
-                        <button type="button" onclick="deleteRow(this)" class="delete-btn" title="Удалить уровень">✕</button>
-                    </div>
-                </td>
-            </tr>
+                {{ level_row(loop.index0, level.duration, '' if level.type == 'break' else level.small_blind,
+                             '' if level.type == 'break' else level.big_blind, level.type == 'break') }}
             {% endfor %}
+            </tbody>
         </table>
         </div>
         <div class="levels-actions">
-            <button type="button" class="btn btn-ghost" onclick="addRow()">+ Добавить строку</button>
+            <button type="button" class="btn btn-ghost" id="add-level-row">+ Добавить строку</button>
             <button type="submit" class="btn btn-primary">Сохранить уровни</button>
         </div>
     </form>
+    <div class="level-drag-preview" id="level-drag-preview" aria-hidden="true" hidden></div>
+    <template id="level-row-template">{{ level_row(0, 15, 100, 200) }}</template>
+    <dialog class="level-position-dialog" id="level-position-dialog" aria-labelledby="level-position-heading">
+        <form method="dialog">
+            <label id="level-position-heading" for="level-position-select">Переместить строку</label>
+            <select id="level-position-select" autofocus></select>
+            <div class="levels-actions">
+                <button type="button" class="btn btn-ghost" id="cancel-level-position">Отмена</button>
+                <button type="submit" class="btn btn-primary">Переместить</button>
+            </div>
+        </form>
+    </dialog>
 
     <h2>Оформление</h2>
     <div class="setting-item theme-panel">
@@ -721,315 +756,218 @@
 
     document.addEventListener('DOMContentLoaded', initLevelsImportExport);
 
-        // Функции для работы с таблицей уровней
-        function addRow() {
-            const table = document.getElementById('levels_table');
-            const rowCount = table.rows.length - 1; 
-            const row = table.insertRow();
-            row.classList.add('level-row');
-            row.draggable = true;
-            
-            row.innerHTML = `
-                <td class="row-number">${rowCount + 1}</td>
-                <td><input type="number" inputmode="numeric" name="duration_${rowCount}" value="15" required></td>
-                <td><input type="number" inputmode="numeric" name="small_${rowCount}" value="100"></td>
-                <td><input type="number" inputmode="numeric" name="big_${rowCount}" value="200"></td>
-                <td><input type="checkbox" name="is_break_${rowCount}" onclick="toggleBreak(this, ${rowCount})"></td>
-                <td>
-                    <div class="row-actions">
-                        <span class="drag-handle" title="Перетащить">⇕</span>
-                        <button type="button" onclick="deleteRow(this)" class="delete-btn" title="Удалить уровень">✕</button>
-                    </div>
-                </td>
-            `;
+    const levelRows = document.getElementById('level-rows');
+    const addLevelRow = document.getElementById('add-level-row');
+    const levelRowTemplate = document.getElementById('level-row-template');
+    const levelOrderStatus = document.getElementById('level-order-status');
+    const levelPositionDialog = document.getElementById('level-position-dialog');
+    const levelPositionHeading = document.getElementById('level-position-heading');
+    const levelPositionSelect = document.getElementById('level-position-select');
+    const levelDragPreview = document.getElementById('level-drag-preview');
+    const levelTableWrap = levelRows.closest('.table-wrap');
+    let positionButton;
+    let levelDrag;
 
-            // Добавляем обработчики drag and drop для новой строки
-            row.addEventListener('dragstart', handleDragStart);
-            row.addEventListener('dragend', handleDragEnd);
-            row.addEventListener('dragover', handleDragOver);
-            row.addEventListener('drop', handleDrop);
-            row.addEventListener('dragenter', handleDragEnter);
-            row.addEventListener('dragleave', handleDragLeave);
-
-            updateRowNumbers();
-        }
-
-        function deleteRow(btn) {
-            const row = btn.closest('tr');
-            const levelNum = row.querySelector('.row-number').textContent;
-            if (confirm(`Вы уверены, что хотите удалить уровень ${levelNum}?`)) {
-                row.parentNode.removeChild(row);
-                updateRowNumbers();
-            }
-        }
-
-        function updateRowNumbers() {
-            const table = document.getElementById('levels_table');
-            const rows = table.querySelectorAll('tr:not(:first-child)');
-            rows.forEach((row, index) => {
-                row.querySelector('.row-number').textContent = index + 1;
-                // Обновляем имена полей
-                row.querySelectorAll('input').forEach(input => {
-                    const nameBase = input.name.replace(/\d+$/, '');
-                    input.name = nameBase + index;
-                });
-            });
-        }
-
-        // Drag and Drop функциональность
-        let draggedRow = null;
-        let touchStartY = 0;
-        let currentTouch = null;
-        let scrollStartY = 0;
-        let isTouchMove = false;
-        let lastTouchedRow = null;
-        let touchTimeout = null;
-
-        // Функция определения строки по координате Y
-        function getRowAtPosition(y) {
-            const rows = Array.from(document.querySelectorAll('.level-row'));
-            return rows.find(row => {
-                const rect = row.getBoundingClientRect();
-                return y >= rect.top && y <= rect.bottom;
-            });
-        }
-
-        document.addEventListener('DOMContentLoaded', function() {
-            const levelsTable = document.getElementById('levels_table');
-            const levelRows = levelsTable.querySelectorAll('.level-row');
-
-            // Добавляем обработчики для десктопа и мобильных устройств
-            levelRows.forEach(row => {
-                // Desktop Drag and Drop
-                row.addEventListener('dragstart', handleDragStart);
-                row.addEventListener('dragend', handleDragEnd);
-                row.addEventListener('dragover', handleDragOver);
-                row.addEventListener('drop', handleDrop);
-                row.addEventListener('dragenter', handleDragEnter);
-                row.addEventListener('dragleave', handleDragLeave);
-
-                // Mobile Touch Events
-                row.addEventListener('touchstart', handleTouchStart, {passive: true});
-                row.addEventListener('touchmove', handleTouchMove, {passive: false});
-                row.addEventListener('touchend', handleTouchEnd);
-            });
-
-            // Добавляем обработчик отправки формы
-            const levelsForm = document.getElementById('levels_form');
-            levelsForm.addEventListener('submit', function(e) {
-                e.preventDefault();
-                if (confirm('Сохранить изменения в структуре уровней?')) {
-                    submitFormAjax(this);
-                }
+    function updateRowNumbers() {
+        const rows = Array.from(levelRows.rows);
+        rows.forEach((row, index) => {
+            const number = index + 1;
+            row.querySelector('.row-number').textContent = number;
+            row.querySelector('[data-level-action="position"]').setAttribute('aria-label', `Выбрать позицию строки № ${number}`);
+            row.querySelectorAll('input').forEach(input => {
+                input.name = input.name.replace(/\d+$/, index);
             });
         });
+    }
 
-        function handleDragStart(e) {
-            draggedRow = this;
-            this.classList.add('dragging');
-            
-            // Создаем красивый эффект при начале перетаскивания
-            requestAnimationFrame(() => {
-                this.style.transform = 'scale(1.02)';
-                this.style.opacity = '0.8';
-            });
+    function moveLevelBefore(row, reference) {
+        if (reference === row || reference === row.nextElementSibling) return;
+        levelRows.insertBefore(row, reference);
+        updateRowNumbers();
+        levelOrderStatus.textContent = `Строка перемещена на позицию № ${row.sectionRowIndex + 1}`;
+    }
 
-            // Устанавливаем данные для перетаскивания
-            e.dataTransfer.effectAllowed = 'move';
-            e.dataTransfer.setData('text/plain', ''); // Необходимо для Firefox
-        }
+    addLevelRow.addEventListener('click', () => {
+        levelRows.append(levelRowTemplate.content.cloneNode(true));
+        updateRowNumbers();
+    });
 
-        function handleDragEnd(e) {
-            this.classList.remove('dragging');
-            this.style.transform = '';
-            this.style.opacity = '';
-            
-            const rows = document.querySelectorAll('.level-row');
-            rows.forEach(row => {
-                row.classList.remove('drag-over', 'drag-over-top', 'drag-over-bottom');
-            });
-        }
+    levelRows.addEventListener('change', event => {
+        const checkbox = event.target;
+        if (checkbox.type !== 'checkbox') return;
+        const row = checkbox.closest('.level-row');
+        const small = row.querySelector('input[name^="small_"]');
+        const big = row.querySelector('input[name^="big_"]');
+        small.disabled = big.disabled = checkbox.checked;
+        small.value = checkbox.checked ? '' : small.value || 100;
+        big.value = checkbox.checked ? '' : big.value || 200;
+    });
 
-        function handleDragOver(e) {
-            e.preventDefault();
-            e.dataTransfer.dropEffect = 'move';
-            
-            if (this !== draggedRow) {
-                const rect = this.getBoundingClientRect();
-                const middleY = rect.top + rect.height / 2;
-                
-                // Определяем, куда будет вставлена строка - до или после текущей
-                if (e.clientY < middleY) {
-                    this.classList.remove('drag-over-bottom');
-                    this.classList.add('drag-over-top');
-                } else {
-                    this.classList.remove('drag-over-top');
-                    this.classList.add('drag-over-bottom');
-                }
-            }
-        }
-
-        function handleDragEnter(e) {
-            e.preventDefault();
-            if (this !== draggedRow) {
-                this.classList.add('drag-over');
-            }
-        }
-
-        function handleDragLeave(e) {
-            this.classList.remove('drag-over', 'drag-over-top', 'drag-over-bottom');
-        }
-
-        function handleDrop(e) {
-            e.preventDefault();
-            this.classList.remove('drag-over', 'drag-over-top', 'drag-over-bottom');
-            
-            if (this !== draggedRow) {
-                const rect = this.getBoundingClientRect();
-                const middleY = rect.top + rect.height / 2;
-                const insertBefore = e.clientY < middleY;
-                
-                const allRows = [...this.parentNode.children];
-                const draggedIndex = allRows.indexOf(draggedRow);
-                const droppedIndex = allRows.indexOf(this);
-                
-                // Удаляем старую строку
-                draggedRow.remove();
-                
-                // Вставляем строку в новую позицию
-                if (insertBefore) {
-                    this.parentNode.insertBefore(draggedRow, this);
-                } else {
-                    this.parentNode.insertBefore(draggedRow, this.nextSibling);
-                }
-                
-                // Добавляем анимацию приземления
-                draggedRow.classList.add('dropping');
-                draggedRow.addEventListener('animationend', () => {
-                    draggedRow.classList.remove('dropping');
-                }, { once: true });
-                
+    levelRows.addEventListener('click', event => {
+        const button = event.target.closest('[data-level-action]');
+        if (!button || levelDrag) return;
+        const row = button.closest('.level-row');
+        const action = button.dataset.levelAction;
+        if (action === 'delete') {
+            if (confirm(`Удалить строку № ${row.sectionRowIndex + 1}?`)) {
+                const neighbor = row.nextElementSibling || row.previousElementSibling;
+                row.remove();
                 updateRowNumbers();
+                (neighbor?.querySelector('[data-level-action="delete"]') || addLevelRow).focus();
             }
+            return;
         }
+        positionButton = button;
+        levelPositionHeading.textContent = `Переместить строку № ${row.sectionRowIndex + 1}`;
+        const options = Array.from(levelRows.rows, (_, index) => new Option(`На позицию № ${index + 1}`, index));
+        levelPositionSelect.replaceChildren(...options);
+        levelPositionSelect.selectedIndex = row.sectionRowIndex;
+        levelPositionDialog.showModal();
+    });
 
-        // Touch Event Handlers
-        function handleTouchStart(e) {
-            const touch = e.touches[0];
-            const row = e.target.closest('.level-row');
-            if (!row) return;
-
-            // Проверяем, что касание началось на handle
-            if (!e.target.closest('.drag-handle')) {
-                return;
-            }
-
-            // Задержка для различения между скроллом и перетаскиванием
-            touchTimeout = setTimeout(() => {
-                touchStartY = touch.clientY;
-                scrollStartY = window.scrollY;
-                currentTouch = touch;
-                draggedRow = row;
-                
-                // Визуальный фидбэк
-                row.classList.add('dragging');
-                row.style.transform = 'scale(1.02)';
-                row.style.opacity = '0.8';
-                
-                // Тактильный отклик, если доступен
-                if (window.navigator.vibrate) {
-                    window.navigator.vibrate(50);
-                }
-            }, 150);
+    levelPositionDialog.querySelector('form').addEventListener('submit', () => {
+        const row = positionButton.closest('.level-row');
+        const destination = levelRows.rows[levelPositionSelect.selectedIndex];
+        if (destination !== row) {
+            moveLevelBefore(row, destination.sectionRowIndex > row.sectionRowIndex ? destination.nextElementSibling : destination);
+            row.scrollIntoView({block: 'center'});
         }
+    });
+    levelPositionDialog.addEventListener('close', () => positionButton.focus({preventScroll: true}));
+    document.getElementById('cancel-level-position').addEventListener('click', () => levelPositionDialog.close());
 
-        function handleTouchMove(e) {
-            if (!draggedRow || !currentTouch) return;
-            e.preventDefault(); // Предотвращаем скролл при перетаскивании
-
-            const touch = e.touches[0];
-            const deltaY = touch.clientY - touchStartY;
-            
-            // Перемещаем строку
-            draggedRow.style.transform = `scale(1.02) translateY(${deltaY}px)`;
-            
-            // Находим строку под текущей позицией
-            const targetRow = getRowAtPosition(touch.clientY);
-            if (targetRow && targetRow !== draggedRow && targetRow !== lastTouchedRow) {
-                lastTouchedRow = targetRow;
-                
-                // Определяем, куда вставлять: до или после
-                const rect = targetRow.getBoundingClientRect();
-                const middle = rect.top + rect.height / 2;
-                
-                document.querySelectorAll('.level-row').forEach(row => {
-                    row.classList.remove('drag-over-top', 'drag-over-bottom');
-                });
-
-                if (touch.clientY < middle) {
-                    targetRow.classList.add('drag-over-top');
-                } else {
-                    targetRow.classList.add('drag-over-bottom');
+    function updateLevelDropTarget(drag, bounds) {
+        const withinTable = drag.x >= bounds.left && drag.x <= bounds.right;
+        let reference = null;
+        if (withinTable) {
+            for (const row of levelRows.rows) {
+                const rect = row.getBoundingClientRect();
+                if (drag.y < rect.top + rect.height / 2) {
+                    reference = row;
+                    break;
                 }
             }
         }
-
-        function handleTouchEnd(e) {
-            clearTimeout(touchTimeout);
-            
-            if (!draggedRow) return;
-
-            const touch = currentTouch; // Используем последнее известное положение
-            const targetRow = getRowAtPosition(touch.clientY);
-            
-            if (targetRow && targetRow !== draggedRow) {
-                const rect = targetRow.getBoundingClientRect();
-                const middle = rect.top + rect.height / 2;
-                
-                // Определяем позицию вставки
-                if (touch.clientY < middle) {
-                    targetRow.parentNode.insertBefore(draggedRow, targetRow);
-                } else {
-                    targetRow.parentNode.insertBefore(draggedRow, targetRow.nextSibling);
-                }
-                
-                // Обновляем нумерацию
-                updateRowNumbers();
-            }
-
-            // Очищаем состояние
-            draggedRow.style.transform = '';
-            draggedRow.style.opacity = '';
-            draggedRow.classList.remove('dragging');
-            draggedRow = null;
-            currentTouch = null;
-            
-            // Убираем все индикаторы
-            document.querySelectorAll('.level-row').forEach(row => {
-                row.classList.remove('drag-over-top', 'drag-over-bottom');
-            });
-
-            // Добавляем анимацию приземления
-            if (targetRow) {
-                targetRow.classList.add('dropping');
-                targetRow.addEventListener('animationend', () => {
-                    targetRow.classList.remove('dropping');
-                }, { once: true });
-            }
+        const willMove = withinTable && reference !== drag.row && reference !== drag.row.nextElementSibling;
+        const marker = willMove ? reference || levelRows.lastElementChild : null;
+        if (marker !== drag.marker || reference !== drag.reference) {
+            drag.marker?.classList.remove('drag-over-top', 'drag-over-bottom');
+            marker?.classList.add(reference ? 'drag-over-top' : 'drag-over-bottom');
+            drag.marker = marker;
+            drag.reference = reference;
         }
+        return withinTable;
+    }
 
-        function toggleBreak(checkbox, index) {
-            let row = checkbox.parentNode.parentNode;
-            let small = row.querySelector(`input[name="small_${index}"]`);
-            let big = row.querySelector(`input[name="big_${index}"]`);
-            if (checkbox.checked) {
-                if (small) { small.disabled = true; small.value = ''; }
-                if (big) { big.disabled = true; big.value = ''; }
-            } else {
-                if (small) { small.disabled = false; small.value = small.value || 100; }
-                if (big) { big.disabled = false; big.value = big.value || 200; }
-            }
+    function queueLevelDragFrame() {
+        if (levelDrag.frame === null) {
+            levelDrag.frame = requestAnimationFrame(renderLevelDrag);
         }
+    }
+
+    function renderLevelDrag() {
+        const drag = levelDrag;
+        drag.frame = null;
+        const bounds = levelTableWrap.getBoundingClientRect();
+        const withinTable = updateLevelDropTarget(drag, bounds);
+
+        const halfWidth = levelDragPreview.offsetWidth / 2;
+        levelDragPreview.style.left = `${Math.max(halfWidth + 8, Math.min(drag.x, window.innerWidth - halfWidth - 8))}px`;
+        levelDragPreview.style.top = `${Math.max(drag.y, levelDragPreview.offsetHeight + 18)}px`;
+        if (!withinTable) return;
+
+        const edge = 72;
+        const bottomEdge = window.innerHeight - edge;
+        let step = 0;
+        if (drag.y < edge && bounds.top < edge) {
+            step = -Math.min(edge - bounds.top, Math.ceil((edge - drag.y) / 4));
+        } else if (drag.y > bottomEdge && bounds.bottom > bottomEdge) {
+            step = Math.min(bounds.bottom - bottomEdge, Math.ceil((drag.y - bottomEdge) / 4));
+        }
+        if (step) {
+            const previousScroll = window.scrollY;
+            window.scrollBy(0, step);
+            if (previousScroll !== window.scrollY) queueLevelDragFrame();
+        }
+    }
+
+    function finishLevelDrag(commit = false) {
+        const drag = levelDrag;
+        if (!drag) return;
+        levelDrag = null;
+        if (drag.frame !== null) cancelAnimationFrame(drag.frame);
+        drag.marker?.classList.remove('drag-over-top', 'drag-over-bottom');
+        drag.row.classList.remove('dragging');
+        levelDragPreview.hidden = true;
+        if (drag.handle.hasPointerCapture(drag.pointerId)) {
+            drag.handle.releasePointerCapture(drag.pointerId);
+        }
+        if (commit && drag.marker) moveLevelBefore(drag.row, drag.reference);
+    }
+
+    levelRows.addEventListener('pointerdown', event => {
+        const handle = event.target.closest('.drag-handle');
+        if (!handle || !event.isPrimary || event.button !== 0 || levelDrag || levelRows.rows.length < 2) return;
+        const row = handle.closest('.level-row');
+        levelDrag = {
+            handle, row, pointerId: event.pointerId,
+            startX: event.clientX, startY: event.clientY, frame: null,
+        };
+        handle.setPointerCapture(event.pointerId);
+        event.preventDefault();
+    });
+
+    levelRows.addEventListener('pointermove', event => {
+        const drag = levelDrag;
+        if (!drag || event.pointerId !== drag.pointerId) return;
+        drag.x = event.clientX;
+        drag.y = event.clientY;
+        if (!drag.active) {
+            if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 5) return;
+            drag.active = true;
+            drag.row.classList.add('dragging');
+            const number = drag.row.sectionRowIndex + 1;
+            levelDragPreview.textContent = `Строка № ${number}`;
+            levelDragPreview.hidden = false;
+        }
+        queueLevelDragFrame();
+    });
+
+    levelRows.addEventListener('pointerup', event => {
+        const drag = levelDrag;
+        if (!drag || event.pointerId !== drag.pointerId) return;
+        if (drag.active) {
+            drag.x = event.clientX;
+            drag.y = event.clientY;
+            updateLevelDropTarget(drag, levelTableWrap.getBoundingClientRect());
+        }
+        finishLevelDrag(true);
+    });
+
+    function cancelLevelDrag(event) {
+        if (levelDrag && event.pointerId === levelDrag.pointerId) finishLevelDrag();
+    }
+
+    levelRows.addEventListener('pointercancel', cancelLevelDrag);
+    levelRows.addEventListener('lostpointercapture', cancelLevelDrag);
+    levelRows.addEventListener('contextmenu', event => {
+        if (event.target.closest('.drag-handle')) event.preventDefault();
+    });
+    window.addEventListener('scroll', () => {
+        if (levelDrag?.active) queueLevelDragFrame();
+    }, {passive: true});
+    window.addEventListener('blur', () => finishLevelDrag());
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && levelDrag) finishLevelDrag();
+    });
+    updateRowNumbers();
+
+    document.getElementById('levels_form').addEventListener('submit', event => {
+        event.preventDefault();
+        if (confirm('Сохранить изменения в структуре уровней?')) {
+            submitFormAjax(event.currentTarget);
+        }
+    });
 
     </script>
 </body>

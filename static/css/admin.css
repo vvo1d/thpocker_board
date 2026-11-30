@@ -760,13 +760,34 @@ td:nth-child(5) {
 
 th:last-child,
 td:last-child {
-    width: 6rem;
+    width: 6.5rem;
 }
 
-.row-number {
+.level-position {
+    width: 100%;
+    min-height: 40px;
+    padding: 0;
     color: var(--red);
+    background: transparent;
+    border: 0;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
+}
+
+.level-position:hover {
+    color: var(--accent-bright);
+}
+
+.level-position:focus-visible {
+    outline: none;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+}
+
+.level-order-hint {
+    margin: 0 0 0.75rem;
+    color: var(--text-muted);
+    font-size: 0.85rem;
 }
 
 td input[type="number"] {
@@ -776,7 +797,7 @@ td input[type="number"] {
 }
 
 .level-row {
-    transition: background 0.15s, transform 0.2s, box-shadow 0.15s;
+    transition: background 0.15s, box-shadow 0.15s;
 }
 
 .level-row:hover {
@@ -794,21 +815,15 @@ td input[type="number"] {
 
 .level-row.dragging {
     background: var(--accent-faint);
-    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
-    position: relative;
-    z-index: 2;
+    opacity: 0.45;
 }
 
 .level-row.drag-over-top {
-    box-shadow: inset 0 3px 0 var(--red);
+    box-shadow: inset 0 3px 0 var(--accent-bright);
 }
 
 .level-row.drag-over-bottom {
-    box-shadow: inset 0 -3px 0 var(--red);
-}
-
-.level-row.dropping {
-    animation: dropIn 0.35s ease;
+    box-shadow: inset 0 -3px 0 var(--accent-bright);
 }
 
 .row-actions {
@@ -821,24 +836,37 @@ td input[type="number"] {
 .drag-handle {
     display: inline-grid;
     place-content: center;
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
     color: var(--text-dim);
     font-size: 1.2rem;
     cursor: grab;
-    border-radius: 3px;
-    user-select: none;
     touch-action: none;
-    transition: color 0.15s, background 0.15s;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
 }
 
 .drag-handle:hover {
     color: var(--text);
-    background: var(--bg-raised);
 }
 
-.drag-handle:active {
+.level-row.dragging .drag-handle {
     cursor: grabbing;
+}
+
+.level-drag-preview {
+    position: fixed;
+    z-index: 10;
+    padding: 0.4rem 0.7rem;
+    transform: translate(-50%, calc(-100% - 12px));
+    color: var(--text);
+    background: var(--bg-raised);
+    border: 1px solid var(--accent-bright);
+    border-radius: var(--radius);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+    white-space: nowrap;
+    pointer-events: none;
 }
 
 .delete-btn {
@@ -865,6 +893,32 @@ td input[type="number"] {
     margin-top: 0.75rem;
 }
 
+.level-position-dialog {
+    width: min(25rem, calc(100% - 2rem));
+    margin: auto;
+    padding: 1rem;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+}
+
+.level-position-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.65);
+}
+
+.level-position-dialog select {
+    width: 100%;
+    min-height: var(--control-h);
+    margin-top: 0.6rem;
+    padding: 0 0.65rem;
+    color: var(--text);
+    background: var(--bg-inset);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    font: inherit;
+}
+
 /* ── Danger zone ────────────────────────────────── */
 .danger-zone {
     margin-top: 3rem;
@@ -888,11 +942,6 @@ td input[type="number"] {
 @keyframes pulse-border {
     0%, 100% { box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0.5); }
     50%      { box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0); }
-}
-
-@keyframes dropIn {
-    from { background: var(--accent-dim); }
-    to   { background: transparent; }
 }
 
 /* ── Tablet ─────────────────────────────────────── */
@@ -1039,8 +1088,17 @@ td input[type="number"] {
         width: 100%;
     }
 
-    table {
+    #levels_table {
         min-width: 0;
+    }
+
+    .level-order-hint {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: 0;
+        overflow: hidden;
+        clip-path: inset(50%);
     }
 
     th, td {
@@ -1065,7 +1123,7 @@ td input[type="number"] {
     .drag-handle,
     .delete-btn {
         width: 34px;
-        height: 34px;
+        height: 40px;
     }
 
     .row-actions {
