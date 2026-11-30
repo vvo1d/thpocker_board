@@ -9,6 +9,7 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import threading
 import os
+import secrets
 import shutil
 import tempfile
 import logging
@@ -286,6 +287,11 @@ for path, data in legacy_data:
         legacy_aliases[path.stem] = identifier
         legacy_files[identifier] = path
 
+# Токен привязан к конкретному турниру, даже если его адрес затем используется снова.
+tournament_delete_tokens = {
+    identifier: secrets.token_urlsafe(32) for identifier in tournaments if identifier is not None
+}
+
 
 def tournament_entries():
     """Возвращает список турниров под state_lock."""
@@ -558,12 +564,44 @@ def tournament_list():
                     error = 'Не удалось сохранить турнир. Попробуйте ещё раз.'
                     status = 500
                 else:
+                    tournament_delete_tokens[tournament_id] = secrets.token_urlsafe(32)
                     return redirect(url_for('admin', tournament_id=tournament_id), code=303)
 
     with state_lock:
         entries = tournament_entries()
-    return render_template('tournaments.html', entries=entries, name=name[:100],
+        delete_tokens = tournament_delete_tokens.copy()
+    return render_template('tournaments.html', entries=entries, delete_tokens=delete_tokens, name=name[:100],
                            slug=slug[:MAX_TOURNAMENT_ID_LENGTH], error=error), status
+
+
+@app.route('/admin/tournaments/<tournament_id>/delete', methods=['POST'])
+@with_tournament
+def delete_tournament(tournament_id, tournament_data):
+    if not session.get('admin'):
+        return redirect(url_for('admin_login', catalog='1'))
+    if tournament_id is None:
+        abort(404)
+
+    token = request.form.get('delete_token', '')
+    if not secrets.compare_digest(token.encode(), tournament_delete_tokens[tournament_id].encode()):
+        abort(400, description='Обновите список турниров и подтвердите удаление ещё раз.')
+
+    path = tournament_file(tournament_id)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logging.exception("Cannot delete tournament %s", tournament_id)
+        flash('Не удалось удалить турнир. Попробуйте ещё раз.', 'error')
+        return redirect(url_for('tournament_list'), code=303)
+
+    del tournaments[tournament_id]
+    del tournament_delete_tokens[tournament_id]
+    if legacy_files.pop(tournament_id, None) is not None:
+        del legacy_aliases[path.stem]
+    flash(f'Турнир «{tournament_data["name"]}» удалён.', 'success')
+    return redirect(url_for('tournament_list'), code=303)
 
 
 @app.route('/admin', methods=['GET', 'POST'])

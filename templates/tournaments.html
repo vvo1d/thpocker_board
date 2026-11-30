@@ -35,6 +35,10 @@
         {% endif %}
     </form>
 
+    {% for category, message in get_flashed_messages(with_categories=true) %}
+    <p class="tournament-message" role="{{ 'status' if category == 'success' else 'alert' }}">{{ message }}</p>
+    {% endfor %}
+
     <ul class="tournament-list">
         {% for identifier, title in entries %}
         <li>
@@ -43,6 +47,14 @@
                 <a href="{{ url_for('admin', tournament_id=identifier) }}" class="header-link">Настройки</a>
                 <a href="{{ url_for('client', tournament_id=identifier) }}" target="_blank" rel="noopener" class="header-link">Борд ↗</a>
                 <a href="{{ url_for('structure_page', tournament_id=identifier) }}" target="_blank" rel="noopener" class="header-link">Структура ↗</a>
+                {% if identifier is not none %}
+                <form method="post" action="{{ url_for('delete_tournament', tournament_id=identifier) }}"
+                      data-confirm="Удалить турнир «{{ title }}»? Восстановить его через админку будет нельзя."
+                      onsubmit="return confirm(this.dataset.confirm);">
+                    <input type="hidden" name="delete_token" value="{{ delete_tokens[identifier] }}">
+                    <button type="submit" class="btn btn-danger" aria-label="Удалить турнир «{{ title }}»">Удалить</button>
+                </form>
+                {% endif %}
             </nav>
         </li>
         {% endfor %}
